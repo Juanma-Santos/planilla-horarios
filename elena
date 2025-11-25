@@ -1,0 +1,525 @@
+import React, { useState, useEffect } from 'react';
+import { Calendar, Plus, Trash2, Check, X, Download } from 'lucide-react';
+import * as XLSX from 'xlsx';
+
+export default function PlanillaHorarios() {
+  const [usuarios, setUsuarios] = useState([]);
+  const [libranzas, setLibranzas] = useState([]);
+  const [planilla, setPlanilla] = useState({});
+  const [mes, setMes] = useState(new Date().toISOString().slice(0, 7));
+  const [activeTab, setActiveTab] = useState('usuarios');
+  const [nuevoUsuario, setNuevoUsuario] = useState({ nombre: '', turno: 'mañana' });
+  const [nuevaLibranza, setNuevaLibranza] = useState({ usuario_id: '', dia: '' });
+
+  // Cargar datos del almacenamiento
+  useEffect(() => {
+    cargarDatos();
+  }, []);
+
+  const cargarDatos = async () => {
+    try {
+      const [u, l, p] = await Promise.all([
+        window.storage?.get('usuarios'),
+        window.storage?.get('libranzas'),
+        window.storage?.get('planilla')
+      ]);
+      if (u) setUsuarios(JSON.parse(u.value));
+      if (l) setLibranzas(JSON.parse(l.value));
+      if (p) setPlanilla(JSON.parse(p.value));
+    } catch (e) {
+      console.log('Primeras cargas - datos vacíos');
+    }
+  };
+
+  const guardarUsuarios = async (data) => {
+    setUsuarios(data);
+    if (window.storage?.set) {
+      await window.storage.set('usuarios', JSON.stringify(data));
+    }
+  };
+
+  const guardarLibranzas = async (data) => {
+    setLibranzas(data);
+    if (window.storage?.set) {
+      await window.storage.set('libranzas', JSON.stringify(data));
+    }
+  };
+
+  const guardarPlanilla = async (data) => {
+    setPlanilla(data);
+    if (window.storage?.set) {
+      await window.storage.set('planilla', JSON.stringify(data));
+    }
+  };
+
+  const agregarUsuario = async () => {
+    if (!nuevoUsuario.nombre.trim()) return;
+    const newUser = {
+      id: Date.now(),
+      nombre: nuevoUsuario.nombre,
+      turno: nuevoUsuario.turno
+    };
+    const updated = [...usuarios, newUser];
+    await guardarUsuarios(updated);
+    setNuevoUsuario({ nombre: '', turno: 'mañana' });
+  };
+
+  const eliminarUsuario = async (id) => {
+    const updated = usuarios.filter(u => u.id !== id);
+    await guardarUsuarios(updated);
+  };
+
+  const getDiasLaborales = (mesStr) => {
+    const [año, mesNum] = mesStr.split('-');
+    const mes = parseInt(mesNum) - 1;
+    const diasLaborales = [];
+    const ultimoDia = new Date(año, mes + 1, 0).getDate();
+
+    for (let i = 1; i <= ultimoDia; i++) {
+      const fecha = new Date(año, mes, i);
+      const diaSemana = fecha.getDay();
+      if (diaSemana !== 0) {
+        diasLaborales.push(i);
+      }
+    }
+    return diasLaborales;
+  };
+
+  const generarPlanilla = async () => {
+    const diasLaborales = getDiasLaborales(mes);
+    const nuevaPlanilla = {};
+    const diasTrabajados = {};
+
+    usuarios.forEach(u => {
+      nuevaPlanilla[u.id] = {};
+      diasTrabajados[u.id] = 0;
+    });
+
+    const usuariosMañana = usuarios.filter(u => u.turno === 'mañana');
+    const usuariosTarde = usuarios.filter(u => u.turno === 'tarde');
+
+    if (usuariosMañana.length === 0 || usuariosTarde.length === 0) {
+      alert('Necesitas al menos 1 usuario de mañana y 1 de tarde');
+      return;
+    }
+
+    diasLaborales.forEach(dia => {
+      const fechaStr = `${mes}-${String(dia).padStart(2, '0')}`;
+
+      let mejorMañana = null;
+      let menorDias = Infinity;
+
+      usuariosMañana.forEach(u => {
+        const tieneLibranza = libranzas.some(
+          l => l.usuario_id === u.id && l.fecha === fechaStr && l.aprobada
+        );
+        if (!tieneLibranza && diasTrabajados[u.id] < 23) {
+          if (diasTrabajados[u.id] < menorDias) {
+            menorDias = diasTrabajados[u.id];
+            mejorMañana = u;
+          }
+        }
+      });
+
+      let mejorTarde = null;
+      menorDias = Infinity;
+
+      usuariosTarde.forEach(u => {
+        const tieneLibranza = libranzas.some(
+          l => l.usuario_id === u.id && l.fecha === fechaStr && l.aprobada
+        );
+        if (!tieneLibranza && diasTrabajados[u.id] < 23) {
+          if (diasTrabajados[u.id] < menorDias) {
+            menorDias = diasTrabajados[u.id];
+            mejorTarde = u;
+          }
+        }
+      });
+
+      if (mejorMañana) {
+        nuevaPlanilla[mejorMañana.id][dia] = 'mañana';
+        diasTrabajados[mejorMañana.id]++;
+      }
+
+      if (mejorTarde) {
+        nuevaPlanilla[mejorTarde.id][dia] = 'tarde';
+        diasTrabajados[mejorTarde.id]++;
+      }
+    });
+
+    await guardarPlanilla(nuevaPlanilla);
+    alert('✅ Planilla generada');
+  };
+
+  const solicitarLibranza = async (usuarioId, fecha) => {
+    const nueva = {
+      id: Date.now(),
+      usuario_id: usuarioId,
+      fecha: fecha,
+      aprobada: false
+    };
+    const updated = [...libranzas, nueva];
+    await guardarLibranzas(updated);
+  };
+
+  const cambiarEstadoLibranza = async (id, aprobada) => {
+    const updated = libranzas.map(l => l.id === id ? { ...l, aprobada } : l);
+    await guardarLibranzas(updated);
+  };
+
+  const eliminarLibranza = async (id) => {
+    const updated = libranzas.filter(l => l.id !== id);
+    await guardarLibranzas(updated);
+  };
+
+  const exportarPlanilla = () => {
+    const [año, mesNum] = mes.split('-');
+    const mesInt = parseInt(mesNum) - 1;
+    const ultimoDia = new Date(año, mesInt + 1, 0).getDate();
+    const diasMes = Array.from({ length: ultimoDia }, (_, i) => i + 1);
+
+    const datos = [];
+    const encabezado = ['Usuario', 'Turno', ...diasMes, 'Horas'];
+    datos.push(encabezado);
+
+    usuarios.forEach(u => {
+      const usuarioPlanilla = planilla[u.id] || {};
+      const diasTrabajados = Object.keys(usuarioPlanilla).length;
+      const horasTotales = diasTrabajados * 7;
+      
+      const fila = [u.nombre, u.turno];
+      
+      diasMes.forEach(dia => {
+        const trabajaEseDia = usuarioPlanilla[dia];
+        const fechaStr = `${mes}-${String(dia).padStart(2, '0')}`;
+        const tieneLibranza = libranzas.some(
+          l => l.usuario_id === u.id && l.fecha === fechaStr && l.aprobada
+        );
+
+        if (tieneLibranza) {
+          fila.push('L');
+        } else if (trabajaEseDia) {
+          fila.push('X');
+        } else {
+          fila.push('');
+        }
+      });
+      
+      fila.push(horasTotales);
+      datos.push(fila);
+    });
+
+    const ws = XLSX.utils.aoa_to_sheet(datos);
+    const colWidths = [20, 12, ...diasMes.map(() => 5), 10];
+    ws['!cols'] = colWidths.map(w => ({ wch: w }));
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Planilla');
+    
+    XLSX.writeFile(wb, `Planilla_Horarios_${mes}.xlsx`);
+  };
+
+  const renderizarPlanilla = () => {
+    const [año, mesNum] = mes.split('-');
+    const mesInt = parseInt(mesNum) - 1;
+    const ultimoDia = new Date(año, mesInt + 1, 0).getDate();
+
+    if (usuarios.length === 0) return <p className="p-4">Agrega usuarios primero</p>;
+
+    const diasMes = Array.from({ length: ultimoDia }, (_, i) => i + 1);
+
+    return (
+      <div className="space-y-4">
+        <div className="bg-gradient-to-r from-blue-600 to-blue-800 text-white p-4 rounded-lg">
+          <h3 className="text-lg font-bold">{new Date(año, mesInt).toLocaleDateString('es-ES', { month: 'long', year: 'numeric' }).toUpperCase()}</h3>
+        </div>
+
+        <div className="flex gap-3">
+          <button
+            onClick={generarPlanilla}
+            className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 font-medium"
+          >
+            Generar/Regenerar Planilla
+          </button>
+
+          <button
+            onClick={exportarPlanilla}
+            className="bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700 font-medium flex items-center gap-2"
+          >
+            <Download className="w-4 h-4" />
+            Exportar a Excel
+          </button>
+        </div>
+
+        <div className="overflow-x-auto border rounded-lg">
+          <table className="w-full border-collapse bg-white text-sm">
+            <thead>
+              <tr className="bg-gray-200">
+                <th className="border p-2 text-left font-bold">Usuario</th>
+                {diasMes.map(dia => (
+                  <th key={dia} className="border p-2 text-center font-bold text-xs w-8">
+                    {dia}
+                  </th>
+                ))}
+                <th className="border p-2 text-center font-bold bg-blue-100">Horas</th>
+              </tr>
+            </thead>
+            <tbody>
+              {usuarios.map(u => {
+                const usuarioPlanilla = planilla[u.id] || {};
+                const diasTrabajados = Object.keys(usuarioPlanilla).length;
+                const horasTotales = diasTrabajados * 7;
+
+                return (
+                  <tr key={u.id} className="hover:bg-gray-50">
+                    <td className="border p-2 font-medium">
+                      <div>{u.nombre}</div>
+                      <div className={`text-xs px-2 py-0.5 rounded text-white inline-block mt-1 ${
+                        u.turno === 'mañana' ? 'bg-blue-500' : 'bg-orange-500'
+                      }`}>
+                        {u.turno}
+                      </div>
+                    </td>
+                    {diasMes.map(dia => {
+                      const trabajaEseDia = usuarioPlanilla[dia];
+                      const fechaStr = `${mes}-${String(dia).padStart(2, '0')}`;
+                      const tieneLibranza = libranzas.some(
+                        l => l.usuario_id === u.id && l.fecha === fechaStr && l.aprobada
+                      );
+
+                      return (
+                        <td key={dia} className="border p-2 text-center">
+                          {tieneLibranza ? (
+                            <span className="bg-red-200 text-red-800 font-bold px-1 py-0.5 rounded text-xs">L</span>
+                          ) : trabajaEseDia ? (
+                            <span className="bg-green-200 text-green-800 font-bold px-1 py-0.5 rounded text-xs">X</span>
+                          ) : (
+                            <span className="text-gray-300">-</span>
+                          )}
+                        </td>
+                      );
+                    })}
+                    <td className="border p-2 text-center font-bold bg-blue-50">{horasTotales}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="bg-gray-50 p-3 rounded-lg border text-sm">
+          <div className="flex gap-4">
+            <div className="flex items-center gap-2">
+              <span className="bg-green-200 text-green-800 font-bold px-2 py-1 rounded text-xs">X</span>
+              <span>Día de trabajo</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="bg-red-200 text-red-800 font-bold px-2 py-1 rounded text-xs">L</span>
+              <span>Libranza aprobada</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-gray-400">-</span>
+              <span>Sin asignar</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-50 p-6">
+      <div className="max-w-7xl mx-auto">
+        <div className="flex items-center justify-between mb-6">
+          <div className="flex items-center gap-3">
+            <Calendar className="w-8 h-8 text-blue-600" />
+            <h1 className="text-3xl font-bold text-gray-800">Planilla de Horarios</h1>
+          </div>
+          <input
+            type="month"
+            value={mes}
+            onChange={(e) => setMes(e.target.value)}
+            className="px-3 py-2 border rounded-lg"
+          />
+        </div>
+
+        <div className="flex gap-4 mb-6 flex-wrap">
+          {['usuarios', 'libranzas', 'planilla'].map(tab => (
+            <button
+              key={tab}
+              onClick={() => setActiveTab(tab)}
+              className={`px-4 py-2 rounded-lg font-medium ${
+                activeTab === tab
+                  ? 'bg-blue-600 text-white'
+                  : 'bg-white text-gray-700 border'
+              }`}
+            >
+              {tab.charAt(0).toUpperCase() + tab.slice(1)}
+            </button>
+          ))}
+        </div>
+
+        <div className="bg-white rounded-lg shadow-lg p-6">
+          {activeTab === 'usuarios' && (
+            <div>
+              <h2 className="text-xl font-bold mb-4">Gestión de Usuarios</h2>
+              <div className="flex gap-3 mb-4 flex-wrap">
+                <input
+                  type="text"
+                  placeholder="Nombre"
+                  value={nuevoUsuario.nombre}
+                  onChange={(e) => setNuevoUsuario({ ...nuevoUsuario, nombre: e.target.value })}
+                  className="flex-1 min-w-[200px] px-3 py-2 border rounded-lg"
+                />
+                <select
+                  value={nuevoUsuario.turno}
+                  onChange={(e) => setNuevoUsuario({ ...nuevoUsuario, turno: e.target.value })}
+                  className="px-3 py-2 border rounded-lg"
+                >
+                  <option value="mañana">Mañana</option>
+                  <option value="tarde">Tarde</option>
+                </select>
+                <button
+                  onClick={agregarUsuario}
+                  className="bg-green-500 text-white px-4 py-2 rounded-lg flex items-center gap-2 hover:bg-green-600"
+                >
+                  <Plus className="w-4 h-4" /> Agregar
+                </button>
+              </div>
+              <div className="space-y-2">
+                {usuarios.map(u => (
+                  <div key={u.id} className="flex justify-between items-center p-3 bg-gray-50 rounded-lg">
+                    <div>
+                      <span className="font-medium">{u.nombre}</span>
+                      <span className={`ml-3 px-2 py-1 rounded text-white text-sm ${
+                        u.turno === 'mañana' ? 'bg-blue-500' : 'bg-orange-500'
+                      }`}>
+                        {u.turno}
+                      </span>
+                    </div>
+                    <button
+                      onClick={() => eliminarUsuario(u.id)}
+                      className="text-red-500 hover:bg-red-50 p-2 rounded"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'libranzas' && (
+            <div>
+              <h2 className="text-xl font-bold mb-4">Gestión de Libranzas</h2>
+              
+              <div className="bg-gray-50 p-4 rounded-lg mb-6 border-2 border-blue-200">
+                <h3 className="font-bold mb-3 text-blue-900">Solicitar Libranza</h3>
+                <div className="flex gap-3 flex-wrap">
+                  <select
+                    value={nuevaLibranza.usuario_id}
+                    onChange={(e) => setNuevaLibranza({ ...nuevaLibranza, usuario_id: e.target.value })}
+                    className="flex-1 min-w-[200px] px-3 py-2 border rounded-lg"
+                  >
+                    <option value="">Selecciona usuario</option>
+                    {usuarios.map(u => (
+                      <option key={u.id} value={u.id}>
+                        {u.nombre} ({u.turno})
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    min="1"
+                    max="31"
+                    placeholder="Día"
+                    value={nuevaLibranza.dia}
+                    onChange={(e) => setNuevaLibranza({ ...nuevaLibranza, dia: e.target.value })}
+                    className="w-20 px-3 py-2 border rounded-lg"
+                  />
+                  <button
+                    onClick={async () => {
+                      if (!nuevaLibranza.usuario_id || !nuevaLibranza.dia) {
+                        alert('Selecciona usuario y día');
+                        return;
+                      }
+                      const fechaStr = `${mes}-${String(nuevaLibranza.dia).padStart(2, '0')}`;
+                      const yaExiste = libranzas.some(
+                        l => l.usuario_id === parseInt(nuevaLibranza.usuario_id) && l.fecha === fechaStr
+                      );
+                      if (yaExiste) {
+                        alert('Ya existe una solicitud para ese día');
+                        return;
+                      }
+                      await solicitarLibranza(parseInt(nuevaLibranza.usuario_id), fechaStr);
+                      setNuevaLibranza({ usuario_id: '', dia: '' });
+                    }}
+                    className="bg-blue-500 text-white px-4 py-2 rounded-lg hover:bg-blue-600 font-medium"
+                  >
+                    <Plus className="w-4 h-4 inline mr-1" />
+                    Solicitar
+                  </button>
+                </div>
+              </div>
+
+              <h3 className="font-bold mb-3">Solicitudes de Libranza</h3>
+              <div className="space-y-3">
+                {libranzas.length === 0 ? (
+                  <p className="text-gray-500">Sin libranzas registradas</p>
+                ) : (
+                  libranzas.map(lib => {
+                    const usuario = usuarios.find(u => u.id === lib.usuario_id);
+                    return (
+                      <div key={lib.id} className={`p-4 rounded-lg flex justify-between items-center ${
+                        lib.aprobada ? 'bg-green-50 border-l-4 border-green-500' : 'bg-yellow-50 border-l-4 border-yellow-500'
+                      }`}>
+                        <div>
+                          <p className="font-medium text-lg">{usuario?.nombre}</p>
+                          <p className="text-sm text-gray-600">
+                            {lib.fecha} 
+                            <span className={`ml-2 px-2 py-0.5 rounded text-white text-xs ${
+                              usuario?.turno === 'mañana' ? 'bg-blue-500' : 'bg-orange-500'
+                            }`}>
+                              {usuario?.turno}
+                            </span>
+                          </p>
+                          <p className="text-xs text-gray-500 mt-1">
+                            {lib.aprobada ? '✓ Aprobada' : '⏳ Pendiente'}
+                          </p>
+                        </div>
+                        <div className="flex gap-2">
+                          {!lib.aprobada && (
+                            <button
+                              onClick={() => cambiarEstadoLibranza(lib.id, true)}
+                              className="bg-green-500 text-white p-2 rounded hover:bg-green-600 transition"
+                              title="Aprobar"
+                            >
+                              <Check className="w-4 h-4" />
+                            </button>
+                          )}
+                          {lib.aprobada && (
+                            <button
+                              onClick={() => cambiarEstadoLibranza(lib.id, false)}
+                              className="bg-gray-400 text-white p-2 rounded hover:bg-gray-500 transition"
+                              title="Rechazar"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          )}
+                          <button
+                            onClick={() => eliminarLibranza(lib.id)}
+                            className="bg-red-500 text-white p-2 rounded hover:bg-red-600 transition"
+                            title="Eliminar"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'planilla
